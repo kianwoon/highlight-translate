@@ -110,7 +110,6 @@
   let lastInjectedSelTime = 0; // Date.now() of last __ht_sel with text (freshness check)
   let clearInjectedSelTimer = null; // debounced __ht_sel_clear (survives composer re-render)
   let lastRelayPingAt = 0; // Date.now() of last main-world bridgePost("ping")
-  let lastRelayPing = null; // last ping payload (raw main-world selection state)
   let lastBridgeDeadWarnAt = 0;
   let relayInitAt = Date.now(); // grace window before the bridge-dead alarm may fire
 
@@ -516,8 +515,6 @@
     if (!savedText && !savedRange) return Promise.resolve(false);
 
     return new Promise(function (resolve) {
-      console.log("[HT] Replace: delegating to main-world script. savedText:", savedText ? savedText.substring(0, 30) : "(none)");
-
       // No answer means the main-world script is not running on this page.
       const noAnswerTimer = setTimeout(function () {
         document.removeEventListener("__ht_replace_result", onResult);
@@ -849,7 +846,6 @@
         clearInjectedSelTimer = null;
       }
     }
-    console.log("[HT] Received __ht_sel event, text:", injectedSel ? injectedSel.text.substring(0, 30) : "(null)");
     // Always (re)schedule the icon using the injected text; showIcon() itself
     // decides whether the toolbar may appear or needs (re)anchoring.
     if (injectedSel && injectedSel.text) {
@@ -900,7 +896,6 @@
     else if (e.data.type === "clear") handleRelayClear();
     else if (e.data.type === "ping" || e.data.type === "boot") {
       lastRelayPingAt = Date.now();
-      lastRelayPing = e.data;
     }
   });
 
@@ -1030,7 +1025,6 @@
     // inside LinkedIn's contenteditable. It is only trusted here because the
     // hard gate above proved a live corroborating selection exists.
     var text = (hasFreshInjectedSel() && injectedSel && injectedSel.text) || getSelectedText();
-    console.log("[HT] showIcon in", window.location.hostname, "text:", text ? text.substring(0, 40) : "(empty)");
     if (!text) {
       if (hasFreshInjectedSel()) return; // injected sel is truth; don't dismiss
       dismiss();
@@ -1089,8 +1083,6 @@
         }
       }
     }
-
-    console.log("[HT] showIcon: savedRange:", !!savedRange, "savedEditableEl:", !!savedEditableEl, "savedText:", savedText.substring(0, 30));
 
     refreshTranslateIconLabel(text);
     const { top, left } = getSelectionPosition();
@@ -1377,27 +1369,11 @@
   }
 
   function startSelectionPolling() {
-    var _pollCount = 0;
     setInterval(function () {
       // Only poll if no popup is currently shown, and never dismiss while a
       // translate request is in flight (popup may not exist yet during loading).
       if (popupEl || isTranslating) return;
       var text = getSelectedText();
-      var rawSel = window.getSelection();
-      _pollCount++;
-      if (_pollCount % 6 === 0) {
-        // Log every ~3 seconds (6 x 500ms) regardless of selection state
-        // mainMissing === true forever => content-main.js never reached us.
-        var mainMissing = !window.__ht_main_loadedSeen;
-        console.log("[HT] HEARTBEAT", window.location.hostname,
-          "sel:", text ? text.substring(0, 30) : "(empty)",
-          "collapsed:", rawSel ? rawSel.isCollapsed : "no-sel",
-          "rangeCount:", rawSel ? rawSel.rangeCount : 0,
-          "icon:", !!iconEl,
-          "mainMissing:", mainMissing,
-          "relay:", (Date.now() - lastRelayPingAt < 10000) ? "alive" : "dead",
-          "mSel:", lastRelayPing ? (lastRelayPing.selCollapsed + "/" + lastRelayPing.selRangeCount + "/" + lastRelayPing.selTextLen) : "-");
-      }
       if (Date.now() - lastRelayPingAt > 10000 && Date.now() - lastBridgeDeadWarnAt > 30000 && Date.now() - relayInitAt > 15000 && window.__ht_main_loadedSeen === undefined) {
         lastBridgeDeadWarnAt = Date.now();
         console.warn("[HT-MAIN] BRIDGE DEAD: no main-world pings or sel events. Main sensor not running — check [HT-MAIN] console lines and the manifest world:MAIN entry.");
@@ -1510,7 +1486,6 @@
     clearTimeout(debounceTimer);
     lastMousePos = { clientX: e.clientX, clientY: e.clientY };
     lastMouseTime = Date.now();
-    console.log("[HT] mouseUp in", window.location.hostname, "target:", e.target && e.target.tagName);
     debounceTimer = setTimeout(function () {
       // The press may have happened DURING the wait — re-check here.
       if (isTranslating) return;
@@ -1592,7 +1567,6 @@
       var text = getSelectedText();
       // Suppress dismissal while a toolbar button press is in flight.
       if (isRecentToolbarPress()) return;
-      console.log("[HT] selChange in", window.location.hostname, "text:", text ? text.substring(0, 40) : "(empty)");
       if (text && hasLiveSelectionSource() && !popupEl) {
         showIcon();
       } else if (!text && (iconEl || humanizeIconEl || replyIconEl || summaryIconEl || socialIconEl)) {

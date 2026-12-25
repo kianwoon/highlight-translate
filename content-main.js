@@ -158,20 +158,8 @@
   document.addEventListener("mouseup", function () { setTimeout(tryEmitNow, 60); }, true);
   document.addEventListener("touchend", function () { setTimeout(tryEmitNow, 60); }, true);
 
-  // Link-liveness ping: lets the isolated-world heartbeat distinguish
-  // (a) main script dead (no pings), (b) sensor blind (pings show collapsed/0
-  // ranges), (c) validator rejecting (pings show real text but no sel events),
-  // (d) event delivery broken (pings + sel events missing while pings alive).
-  setInterval(function () {
-    var sel = null;
-    try { sel = window.getSelection(); } catch (e) { /* ignore */ }
-    bridgePost("ping", {
-      armedAgeMs: userSelectArmedAt ? (Date.now() - userSelectArmedAt) : -1,
-      selCollapsed: sel ? !!sel.isCollapsed : null,
-      selRangeCount: sel ? sel.rangeCount : null,
-      selTextLen: sel ? (sel.toString() || "").trim().length : null
-    });
-  }, 3000);
+  // Link-liveness ping: lets the isolated world warn when this script is dead.
+  setInterval(function () { bridgePost("ping", {}); }, 3000);
 
   // Saved selection info for text replacement
   var savedSelRange = null;
@@ -656,8 +644,7 @@
       return;
     }
 
-    console.log("[HT-MAIN] replace request, text:", newText.substring(0, 40));
-    console.log("[HT-MAIN] savedSelRange live:", isRangeLive(savedSelRange), "savedSelText:", savedSelText ? savedSelText.substring(0, 30) : "(none)",
+    console.log("[HT-MAIN] replace request; savedSelRange live:", isRangeLive(savedSelRange),
       "savedFormField:", savedFormField ? savedFormField.el.tagName + "[" + savedFormField.start + "," + savedFormField.end + "]" : "(none)");
 
     try {
