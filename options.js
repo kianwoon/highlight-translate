@@ -73,8 +73,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Update endpoint help text
     if (provider === 'codingplan') {
-      endpointHelp.textContent = 'Coding plan endpoint. Requests will include AI coding tool headers for plan recognition.';
-      customEndpointInput.placeholder = 'e.g. https://open.bigmodel.cn/api/paas/v4';
+      endpointHelp.textContent = 'Full coding plan URL, called exactly as entered. Requests will include AI coding tool headers for plan recognition.';
+      customEndpointInput.placeholder = 'Full URL, ending in /chat/completions or /v1/messages';
     } else {
       endpointHelp.textContent = 'Base URL without /v1/chat/completions. Works with Groq, Together, Ollama, etc.';
       customEndpointInput.placeholder = 'e.g. https://api.groq.com/openai';
