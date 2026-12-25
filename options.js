@@ -260,15 +260,24 @@ document.addEventListener('DOMContentLoaded', function () {
       return;
     }
 
-    // Strip trailing /v1/chat/completions if user accidentally included it
-    if (endpoint) {
+    // The custom provider appends /v1/chat/completions itself, so strip it if
+    // included. Coding Plan endpoints are called exactly as entered.
+    if (provider === 'custom') {
       endpoint = endpoint.replace(/\/v1\/chat\/completions\/?$/, '');
     }
 
     // Request optional permissions for providers with custom endpoints
     if (provider === 'custom' || provider === 'codingplan') {
+      var origin;
+      try {
+        origin = new URL(endpoint).origin;
+      } catch (e) {
+        statusDiv.textContent = 'Please enter a valid endpoint URL, starting with https://';
+        statusDiv.className = 'status error';
+        return;
+      }
       chrome.permissions.request({
-        origins: [endpoint + '/*']
+        origins: [origin + '/*']
       }, function (granted) {
         if (granted) {
           saveSettings(provider, key, model, endpoint, prompt, replyPrompt, summaryPrompt, socialPrompt);
