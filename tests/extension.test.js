@@ -183,6 +183,55 @@ describe("extension in Chromium", { concurrency: false }, () => {
     assert.equal(popup.length, 1, `popup moved: ${popup.join(" -> ")}`);
   });
 
+  for (const y of [380, 600]) {
+    test(`popup keeps its place: result taller than loading, highlight at y=${y}`, async (t) => {
+      const page = await openPage(t);
+      await page.evaluate((top) => {
+        document.querySelector("#first").style.cssText = `position:fixed;left:40px;top:${top}px;margin:0`;
+      }, y);
+      await dragOver(page, "#first");
+      await pressIcon(page, "social");
+      await page.locator(".ht-loading").waitFor({ state: "visible" });
+      await sleep(250); // let the fade-in finish
+      const loading = await page.locator(".ht-translate-popup").boundingBox();
+      await waitForResult(page);
+      const result = await page.locator(".ht-translate-popup").boundingBox();
+      const near = (a, b) => Math.abs(a - b) < 1.5;
+      assert.ok(
+        near(loading.y, result.y) || near(loading.y + loading.height, result.y + result.height),
+        `jumped: ${JSON.stringify({ loading, result })}`
+      );
+      assert.ok(result.y >= 0 && result.y + result.height <= VIEWPORT.height);
+    });
+  }
+
+  test("toolbar works again after the page closes the dialog holding the popup", async (t) => {
+    const page = await openPage(t);
+    await page.evaluate(() => {
+      const dialog = document.createElement("dialog");
+      dialog.innerHTML = '<p id="inside">Text inside a modal dialog that can be highlighted too.</p>';
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+    await dragOver(page, "#inside", { distance: 200 });
+    await pressIcon(page, "reply");
+    await waitForResult(page);
+    await page.evaluate(() => document.querySelector("dialog").close());
+    await dragOver(page, "#first");
+    await page.locator("#ht-toolbar").waitFor({ state: "visible", timeout: 2000 });
+  });
+
+  test("Replace applies a change that only affects spacing", async (t) => {
+    const page = await openPage(t);
+    await page.locator("#editor").evaluate((el, text) => { el.textContent = text.replaceAll(" ", ""); }, SENTENCE.repeat(5));
+    await page.locator("#editor").dblclick({ position: { x: 20, y: 12 } });
+    await pressIcon(page, "translate");
+    await waitForResult(page);
+    await page.locator(".ht-replace-btn").click();
+    await page.locator(".ht-translate-popup").waitFor({ state: "detached", timeout: 2000 });
+    assert.ok((await page.locator("#editor").innerText()).includes(SENTENCE.trim()));
+  });
+
   test("highlighting elsewhere does not disturb an open popup", async (t) => {
     const page = await openPage(t);
     await dragOver(page, "#first");
@@ -287,6 +336,9 @@ describe("extension in Chromium", { concurrency: false }, () => {
     await page.goto(options);
     await page.evaluate(() => chrome.storage.local.set({ provider: "gemini", apiKey: "test", model: "old-model" }));
     await page.reload();
+    await page.locator("#provider").selectOption("openai");
+    await page.locator("#provider").selectOption("gemini");
+    assert.equal(await page.locator("#model").inputValue(), "old-model", "switching back restores the saved model");
     await page.locator("#provider").selectOption("openai");
     await page.locator("#saveBtn").click();
     await page.getByText("Saved!").waitFor();
