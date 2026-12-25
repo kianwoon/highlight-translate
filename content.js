@@ -21,20 +21,6 @@
     return;
   }
 
-  // Returns a safe extension URL, or "#" when the runtime context is invalid
-  // (chrome.runtime.getURL() then yields "chrome-extension://invalid/" which
-  // pollutes the console with failed GETs). Never call getURL directly.
-  function htExtUrl(path) {
-    try {
-      if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id) return "#";
-      var u = chrome.runtime.getURL(path);
-      if (!u || u.indexOf("invalid") !== -1) return "#";
-      return u;
-    } catch (e) {
-      return "#";
-    }
-  }
-
   // ---------------------------------------------------------------------------
   // Security / anti-bot guard
   //
@@ -118,6 +104,7 @@
   let dismissTimer = null;
   let debounceTimer = null;
   let isTranslating = false;
+  let activeRequestId = 0; // a reply whose id no longer matches is discarded
   let injectedSel = null; // selection data relayed from main-world script
   let lastInjectedSelTime = 0; // Date.now() of last __ht_sel with text (freshness check)
   let clearInjectedSelTimer = null; // debounced __ht_sel_clear (survives composer re-render)
@@ -1276,6 +1263,23 @@
     clearDismissTimer();
   }
 
+  // The options page is not web-accessible, so a plain link to it is blocked
+  // when clicked from a web page; the service worker opens it instead.
+  function showSetupPrompt() {
+    showPopup("");
+    const resultEl = popupEl.querySelector(".ht-result");
+    const settingsBtn = document.createElement("button");
+    settingsBtn.className = "ht-settings-btn";
+    settingsBtn.textContent = "Open settings";
+    settingsBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      sendMessageSafe("open_options");
+      closePopup();
+    });
+    resultEl.append("No AI provider configured. ", settingsBtn, " to set up your AI provider.");
+    positionPopup();
+  }
+
   function showLoading() {
     const popup = createPopup();
     const sourceEl = popup.querySelector(".ht-source");
@@ -1318,7 +1322,9 @@
   }
 
   function closePopup() {
-    // Explicit close — remove everything including the popup.
+    // Explicit close — remove everything including the popup, and orphan any
+    // in-flight request so its reply cannot reopen what the user just closed.
+    activeRequestId++;
     removePopup();
     removeIcon();
     removeHumanizeIcon();
@@ -1414,8 +1420,17 @@
   // Event handlers
   // ---------------------------------------------------------------------------
 
-  function onIconClick(e) {
-    console.log("[HT] ICON PRESS", "icon", "savedText:", (savedText || "").substring(0, 30));
+  // Per-action settings. `languageHint` sends the detected language along;
+  // `timeoutMs` must exceed the service worker's own abort timeout.
+  const ACTIONS = {
+    translate: { timeoutMs: 30000, languageHint: false, failure: "Translation failed. Please try again." },
+    improve: { timeoutMs: 140000, languageHint: true, failure: "Failed to improve text. Please try again." },
+    reply: { timeoutMs: 140000, languageHint: true, failure: "Failed to craft reply. Please try again." },
+    summarize: { timeoutMs: 140000, languageHint: true, failure: "Failed to summarize. Please try again." },
+    social: { timeoutMs: 140000, languageHint: true, failure: "Failed to rewrite hook. Please try again." },
+  };
+
+  function runAction(e, action) {
     e.preventDefault();
     e.stopPropagation();
     clearDismissTimer();
@@ -1423,263 +1438,49 @@
     const text = savedText || getSelectedText(); // Use saved text first (selection may be cleared on click)
     if (!text || isTranslating) return;
 
+    const config = ACTIONS[action];
+    const requestId = ++activeRequestId;
     isTranslating = true;
     try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 30000);
 
-    sendMessageSafe("translate", text).then((response) => {
+    // Settle at most once, and never after the user closed the popup:
+    // closePopup() bumps activeRequestId, which orphans this request.
+    function settle(render) {
       clearTimeout(safetyTimer);
+      if (requestId !== activeRequestId) return;
+      activeRequestId++;
       isTranslating = false;
+      render();
+    }
 
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
+    const safetyTimer = setTimeout(function () {
+      settle(function () { showPopup("Request timed out. Please try again.", text); });
+    }, config.timeoutMs);
 
-      if (response.success) {
-        showPopup(response.translatedText, text, "translate");
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Translation failed. Please try again.";
-        showPopup(fallback, text);
-      }
+    const request = config.languageHint
+      ? getLanguageHintForText(text).then((languageCode) => sendMessageSafe(action, text, { languageCode: languageCode }))
+      : sendMessageSafe(action, text);
+
+    request.then(function (response) {
+      settle(function () {
+        if (response.error === "CONTEXT_INVALID") {
+          showPopup("Extension reloaded. Please refresh the page.", text);
+        } else if (response.success) {
+          showPopup(response.translatedText, text, action);
+        } else if (response.error === "NO_API_KEY") {
+          showSetupPrompt();
+        } else {
+          showPopup(response.translatedText || config.failure, text);
+        }
+      });
     });
   }
 
-  function onHumanizeClick(e) {
-    console.log("[HT] ICON PRESS", "humanize", "savedText:", (savedText || "").substring(0, 30));
-    e.preventDefault();
-    e.stopPropagation();
-    clearDismissTimer();
-
-    const text = savedText || getSelectedText(); // Use saved text first (selection may be cleared on click)
-    if (!text || isTranslating) return;
-
-    isTranslating = true;
-    try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 140000);
-
-    getLanguageHintForText(text).then((languageCode) => sendMessageSafe("improve", text, { languageCode: languageCode })).then((response) => {
-      clearTimeout(safetyTimer);
-      isTranslating = false;
-
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
-
-      if (response.success) {
-        showPopup(response.translatedText, text, "improve");
-      } else if (response && response.error === "NO_API_KEY") {
-        var msg =
-          "No AI provider configured. " +
-          "<a href='" + htExtUrl("options.html") +
-          "' target='_blank' style='color:#1a73e8;'>Open settings</a>" +
-          " to set up your AI provider.";
-        var popup = createPopup();
-        var sourceEl = popup.querySelector(".ht-source");
-        var loadingEl = popup.querySelector(".ht-loading");
-        var resultEl = popup.querySelector(".ht-result");
-        loadingEl.style.display = "none";
-        sourceEl.style.display = "none";
-        resultEl.innerHTML = msg;
-        popup.style.display = "block";
-        positionPopup();
-        clearDismissTimer();
-      } else if (response && response.error === "API_ERROR") {
-        showPopup(response.translatedText || "API error occurred.", text);
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Failed to improve text. Please try again.";
-        showPopup(fallback, text);
-      }
-    });
-  }
-
-  function onReplyClick(e) {
-    console.log("[HT] ICON PRESS", "reply", "savedText:", (savedText || "").substring(0, 30));
-    e.preventDefault();
-    e.stopPropagation();
-    clearDismissTimer();
-
-    const text = savedText || getSelectedText();
-    if (!text || isTranslating) return;
-
-    isTranslating = true;
-    try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 140000);
-
-    getLanguageHintForText(text).then((languageCode) => sendMessageSafe("reply", text, { languageCode: languageCode })).then((response) => {
-      clearTimeout(safetyTimer);
-      isTranslating = false;
-
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
-
-      if (response.success) {
-        showPopup(response.translatedText, text);
-      } else if (response && response.error === "NO_API_KEY") {
-        var msg =
-          "No AI provider configured. " +
-          "<a href='" + htExtUrl("options.html") +
-          "' target='_blank' style='color:#1a73e8;'>Open settings</a>" +
-          " to set up your AI provider.";
-        var popup = createPopup();
-        var sourceEl = popup.querySelector(".ht-source");
-        var loadingEl = popup.querySelector(".ht-loading");
-        var resultEl = popup.querySelector(".ht-result");
-        loadingEl.style.display = "none";
-        sourceEl.style.display = "none";
-        resultEl.innerHTML = msg;
-        popup.style.display = "block";
-        positionPopup();
-        clearDismissTimer();
-      } else if (response && response.error === "API_ERROR") {
-        showPopup(response.translatedText || "API error occurred.", text);
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Failed to craft reply. Please try again.";
-        showPopup(fallback, text);
-      }
-    });
-  }
-
-  function onSummaryClick(e) {
-    console.log("[HT] ICON PRESS", "summary", "savedText:", (savedText || "").substring(0, 30));
-    e.preventDefault();
-    e.stopPropagation();
-    clearDismissTimer();
-
-    const text = savedText || getSelectedText();
-    if (!text || isTranslating) return;
-
-    isTranslating = true;
-    try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 140000);
-
-    getLanguageHintForText(text).then((languageCode) => sendMessageSafe("summarize", text, { languageCode: languageCode })).then((response) => {
-      clearTimeout(safetyTimer);
-      isTranslating = false;
-
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
-
-      if (response.success) {
-        showPopup(response.translatedText, text);
-      } else if (response && response.error === "NO_API_KEY") {
-        var msg =
-          "No AI provider configured. " +
-          "<a href='" + htExtUrl("options.html") +
-          "' target='_blank' style='color:#1a73e8;'>Open settings</a>" +
-          " to set up your AI provider.";
-        var popup = createPopup();
-        var sourceEl = popup.querySelector(".ht-source");
-        var loadingEl = popup.querySelector(".ht-loading");
-        var resultEl = popup.querySelector(".ht-result");
-        loadingEl.style.display = "none";
-        sourceEl.style.display = "none";
-        resultEl.innerHTML = msg;
-        popup.style.display = "block";
-        positionPopup();
-        clearDismissTimer();
-      } else if (response && response.error === "API_ERROR") {
-        showPopup(response.translatedText || "API error occurred.", text);
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Failed to summarize. Please try again.";
-        showPopup(fallback, text);
-      }
-    });
-  }
-
-  function onSocialClick(e) {
-    console.log("[HT] ICON PRESS", "social", "savedText:", (savedText || "").substring(0, 30));
-    e.preventDefault();
-    e.stopPropagation();
-    clearDismissTimer();
-
-    const text = savedText || getSelectedText();
-    if (!text || isTranslating) return;
-
-    isTranslating = true;
-    try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 140000);
-
-    getLanguageHintForText(text).then((languageCode) => sendMessageSafe("social", text, { languageCode: languageCode })).then((response) => {
-      clearTimeout(safetyTimer);
-      isTranslating = false;
-
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
-
-      if (response.success) {
-        showPopup(response.translatedText, text, "social");
-      } else if (response && response.error === "NO_API_KEY") {
-        var msg =
-          "No AI provider configured. " +
-          "<a href='" + htExtUrl("options.html") +
-          "' target='_blank' style='color:#1a73e8;'>Open settings</a>" +
-          " to set up your AI provider.";
-        var popup = createPopup();
-        var sourceEl = popup.querySelector(".ht-source");
-        var loadingEl = popup.querySelector(".ht-loading");
-        var resultEl = popup.querySelector(".ht-result");
-        loadingEl.style.display = "none";
-        sourceEl.style.display = "none";
-        resultEl.innerHTML = msg;
-        popup.style.display = "block";
-        positionPopup();
-        clearDismissTimer();
-      } else if (response && response.error === "API_ERROR") {
-        showPopup(response.translatedText || "API error occurred.", text);
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Failed to rewrite hook. Please try again.";
-        showPopup(fallback, text);
-      }
-    });
-  }
+  function onIconClick(e) { runAction(e, "translate"); }
+  function onHumanizeClick(e) { runAction(e, "improve"); }
+  function onReplyClick(e) { runAction(e, "reply"); }
+  function onSummaryClick(e) { runAction(e, "summarize"); }
+  function onSocialClick(e) { runAction(e, "social"); }
 
   function onMouseUp(e) {
     // Don't reposition icon when clicking inside the extension's shadow DOM.

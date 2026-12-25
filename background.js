@@ -74,6 +74,11 @@ async function ollamaFetch(body) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.action === "open_options") {
+    chrome.runtime.openOptionsPage();
+    return;
+  }
+
   if (message.action === "translate" && message.text) {
     handleTranslation(message.text)
       .then((translatedText) => {
