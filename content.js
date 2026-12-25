@@ -1200,14 +1200,20 @@
     // reused across show/hide cycles, not recreated.
     popupEl.style.transform = "";
 
-    // NO height cap and NO scrolling — the popup grows to show its FULL
-    // content. Without a max-height there is nothing to scroll, so the whole
-    // returned text is always visible.
-    popupEl.style.maxHeight = "none";
-
     // Size width to content first, then measure the full natural height.
+    const resultEl = popupEl.querySelector(".ht-result");
+    resultEl.style.maxHeight = "none";
     resizePopupToFit();
     const popupWidth = popupEl.offsetWidth;
+
+    // The popup grows to show its full content while that fits the viewport.
+    // Beyond that only the result area scrolls, so nothing is unreachable and
+    // the Copy/Replace/Close buttons stay in view.
+    const maxPopupHeight = vh - 2 * margin;
+    if (popupEl.offsetHeight > maxPopupHeight) {
+      const chromeHeight = popupEl.offsetHeight - resultEl.offsetHeight;
+      resultEl.style.maxHeight = Math.max(0, maxPopupHeight - chromeHeight) + "px";
+    }
     const popupHeight = popupEl.offsetHeight;
 
     // Keep popup within viewport horizontally (both edges).
@@ -1217,8 +1223,7 @@
     popupEl.style.left = left + "px";
 
     // Vertical placement: prefer below the anchor; if the full content doesn't
-    // fit below, place it above; and always keep the TOP on-screen so the
-    // whole popup (buttons + full content) is shown without scrolling.
+    // fit below, place it above; and always keep the TOP on-screen.
     const spaceBelow = vh - anchorRect.bottom - margin;
     let top;
     if (popupHeight + gap <= spaceBelow) {
@@ -1228,12 +1233,6 @@
       if (top < margin) top = margin;           // never let the top go off-screen
     }
     popupEl.style.top = top + "px";
-
-    // Diagnostic marker: if this line does NOT appear in the console when the
-    // popup shows, the browser is running a cached OLD content.js (reload the
-    // extension in chrome://extensions to pick up this file).
-    console.log("[HT] positionPopup v5-full — vh:", vh, "popupHeight:", popupHeight,
-      "maxHeight:", popupEl.style.maxHeight, "top:", Math.round(top), "(no scroll, full content)");
   }
 
   function showPopup(translatedText, sourceText, actionType) {

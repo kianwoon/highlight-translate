@@ -210,4 +210,7 @@
   line-height: 1.5;
   color: #202124;
   word-break: break-word;
+  white-space: pre-wrap; /* keep line breaks (summary bullets, paragraphs) */
+  overflow-y: auto; /* scrolls only once content.js sets a max-height */
+  overscroll-behavior: contain;
 }
