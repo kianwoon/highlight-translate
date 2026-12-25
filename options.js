@@ -181,6 +181,7 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   var savedProvider = '';
+  var savedModel = '';
 
   // Load saved settings
   chrome.storage.local.get(['provider', 'apiKey', 'model', 'customEndpoint', 'customPrompt', 'replyPrompt', 'summaryPrompt', 'socialPrompt'], function (data) {
@@ -192,6 +193,7 @@ document.addEventListener('DOMContentLoaded', function () {
       apiKeyInput.value = data.apiKey;
     }
     if (data.model) {
+      savedModel = data.model;
       modelInput.value = data.model;
     }
     if (data.customEndpoint) {
@@ -216,7 +218,7 @@ document.addEventListener('DOMContentLoaded', function () {
   providerSelect.addEventListener('change', function () {
     var provider = providerSelect.value;
     updateUIForProvider(provider);
-    modelInput.value = '';
+    modelInput.value = provider === savedProvider ? savedModel : '';
   });
 
   // Show/hide toggle
@@ -301,6 +303,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     chrome.storage.local.set(data, function () {
       savedProvider = provider;
+      if ('model' in data) savedModel = data.model;
       statusDiv.textContent = 'Saved!';
       statusDiv.className = 'status success';
       setTimeout(function () {
