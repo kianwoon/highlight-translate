@@ -96,6 +96,9 @@
   // Minimum trimmed selection length that may surface the toolbar. Shorter
   // highlights (a stray 1–2 char drag) are ignored.
   const MIN_SELECTION_LENGTH = 3;
+  // Width shared by the loading and result popup, so the result has room to
+  // read near the right edge without the popup having to move.
+  const POPUP_MIN_WIDTH = 320;
 
   // ---------------------------------------------------------------------------
   // State
@@ -179,6 +182,12 @@
     return hasLiveSelectionSource() || hasFreshInjectedSel(800);
   }
   let lastMousePos = null; // Tracks mouse position for toolbar placement
+  // The toolbar is placed ONCE per selection. The main-world relay repeats the
+  // same selection for ~1.5s, so without this every repeat would re-anchor the
+  // toolbar to wherever the cursor has moved since.
+  let primaryPointerDown = false; // a drag-selection may still be in progress
+  let selectionGestureId = 0; // bumped on each primary press outside our UI
+  let placedGestureId = -1; // gesture the visible toolbar was placed for
   // Authoritative on-screen rect of the toolbar, captured BEFORE hideToolbar()
   // sets display:none (which zeroes getBoundingClientRect on the anchor icon).
   // positionPopup() prefers this so the popup anchors to the cursor, not (8,8).
@@ -838,13 +847,12 @@
       }
     }
     console.log("[HT] Received __ht_sel event, text:", injectedSel ? injectedSel.text.substring(0, 30) : "(null)");
-    // Always (re)schedule the icon using the injected text — even if the popup
-    // is already open, a fresh selection must still update savedText. showIcon()
-    // itself decides whether to (re)anchor.
+    // Always (re)schedule the icon using the injected text; showIcon() itself
+    // decides whether the toolbar may appear or needs (re)anchoring.
     if (injectedSel && injectedSel.text) {
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(function () {
-if (hasFreshInjectedSel()) showIcon();
+        if (hasFreshInjectedSel()) showIcon();
       }, DEBOUNCE_MS);
     }
   }
@@ -999,6 +1007,9 @@ if (hasFreshInjectedSel()) showIcon();
   // ---------------------------------------------------------------------------
 
   function showIcon() {
+    // Never surface the toolbar over an open/loading popup (it would also move
+    // the popup's anchor), nor before the user has finished dragging.
+    if (popupEl || isTranslating || primaryPointerDown) return;
     // SHOW GATE: the toolbar may appear only when a REAL user selection exists.
     // Valid evidence: (1) isolated-world live non-collapsed selection with text,
     // (2) <input>/<textarea> selection offsets, or (3) a fresh (<800ms)
@@ -1028,6 +1039,10 @@ if (hasFreshInjectedSel()) showIcon();
       if (!popupEl && !isTranslating && !isRecentToolbarPress()) dismiss();
       return;
     }
+
+    // Already placed for this very selection: leave it exactly where it is.
+    if (toolbarVisible && text === savedText && placedGestureId === selectionGestureId) return;
+    placedGestureId = selectionGestureId;
 
     savedText = text; // Save for click handler — selection may be cleared by the click itself
 
@@ -1143,7 +1158,14 @@ if (hasFreshInjectedSel()) showIcon();
   function resizePopupToFit() {
     if (!popupEl) return;
     const vw = window.innerWidth;
-    const maxWidth = vw - 16; // leave 8px margin each side
+    const margin = 8;
+    // Once placed, grow only rightwards from the current left edge, so the
+    // result does not pull the loading popup sideways.
+    const placedLeft = parseFloat(popupEl.style.left);
+    const maxWidth = Math.max(
+      Math.min(POPUP_MIN_WIDTH, vw - 2 * margin),
+      vw - margin - (placedLeft >= margin ? placedLeft : margin)
+    );
 
     // Temporarily remove width constraints to measure natural content width.
     popupEl.style.width = "auto";
@@ -1151,10 +1173,9 @@ if (hasFreshInjectedSel()) showIcon();
 
     // Measure the content's ideal width (scrollWidth includes overflow).
     const contentWidth = popupEl.scrollWidth;
-    const targetWidth = Math.min(Math.max(contentWidth, 200), maxWidth);
+    const targetWidth = Math.min(Math.max(contentWidth, POPUP_MIN_WIDTH), maxWidth);
 
     popupEl.style.width = targetWidth + "px";
-    popupEl.style.minWidth = "200px";
   }
 
   function positionPopup() {
@@ -1719,6 +1740,19 @@ if (hasFreshInjectedSel()) showIcon();
     // actual mouse position (e.g. when selecting backwards from "when").
     lastMousePos = { clientX: e.clientX, clientY: e.clientY };
     lastMouseTime = Date.now();
+    // Self-heal if the release was never delivered (native drag, page that
+    // swallows pointerup, release outside the window).
+    if (!(e.buttons & 1)) primaryPointerDown = false;
+  }
+
+  function onPrimaryPress(e) {
+    if (e.button !== 0 || isInsideExtension(e)) return;
+    primaryPointerDown = true;
+    selectionGestureId++;
+  }
+
+  function onPrimaryRelease() {
+    primaryPointerDown = false;
   }
 
   function onViewportShift() {
@@ -1759,6 +1793,14 @@ if (hasFreshInjectedSel()) showIcon();
     console.log("[HT] Unsupported document for toolbar UI:", window.location.href);
     return;
   }
+
+  // On window (capture) so a page handler on document cannot hide them from us.
+  window.addEventListener("pointerdown", onPrimaryPress, true);
+  ["pointerup", "pointercancel", "mouseup", "dragend"].forEach(function (type) {
+    window.addEventListener(type, onPrimaryRelease, true);
+  });
+  // Not capture: that would also catch blur from every element on the page.
+  window.addEventListener("blur", onPrimaryRelease);
 
   document.addEventListener("mouseup", onMouseUp, true);
   document.addEventListener("pointerup", onMouseUp, true);  // touch / stylus support
