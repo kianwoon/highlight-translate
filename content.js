@@ -86,6 +86,9 @@
   // Width shared by the loading and result popup, so the result has room to
   // read near the right edge without the popup having to move.
   const POPUP_MIN_WIDTH = 320;
+  // Room below the anchor that is enough to open there; with less, the popup
+  // opens on whichever side has more space.
+  const POPUP_COMFORTABLE_HEIGHT = 240;
 
   // ---------------------------------------------------------------------------
   // State
@@ -102,6 +105,7 @@
   let toolbarVisible = false;
   let lastUiRoot = null; // last root the toolbar was ensured into (modal host tracking)
   let popupEl = null;
+  let popupSide = null; // "below" | "above", fixed for as long as the popup is open
   let dismissTimer = null;
   let debounceTimer = null;
   let isTranslating = false;
@@ -826,7 +830,14 @@
       demoteFromTopLayer(popupEl);
       popupEl.remove();
       popupEl = null;
+      popupSide = null;
     }
+  }
+
+  // The popup may live inside a page dialog. If the page removed or hid that
+  // dialog, the popup went with it; forget it so new highlights work again.
+  function dropVanishedPopup() {
+    if (popupEl && popupEl.getClientRects().length === 0) closePopup();
   }
 
   // ---------------------------------------------------------------------------
@@ -1022,6 +1033,7 @@
   function showIcon() {
     // Never surface the toolbar over an open/loading popup (it would also move
     // the popup's anchor), nor before the user has finished dragging.
+    dropVanishedPopup();
     if (popupEl || isTranslating || primaryPointerDown) return;
     // SHOW GATE: the toolbar may appear only when a REAL user selection exists.
     // Valid evidence: (1) isolated-world live non-collapsed selection with text,
@@ -1229,10 +1241,21 @@
     resizePopupToFit();
     const popupWidth = popupEl.offsetWidth;
 
-    // The popup grows to show its full content while that fits the viewport.
+    // Pick above/below once, while loading, and keep it: choosing again when
+    // the taller result arrives would make the popup jump across the anchor.
+    const spaceBelow = vh - anchorRect.bottom - gap - margin;
+    const spaceAbove = anchorRect.top - gap - margin;
+    if (!popupSide) {
+      popupSide = spaceBelow >= POPUP_COMFORTABLE_HEIGHT || spaceBelow >= spaceAbove ? "below" : "above";
+    }
+
+    // The popup grows to show its full content while that fits on its side.
     // Beyond that only the result area scrolls, so nothing is unreachable and
     // the Copy/Replace/Close buttons stay in view.
-    const maxPopupHeight = vh - 2 * margin;
+    const maxPopupHeight = Math.max(
+      popupSide === "below" ? spaceBelow : spaceAbove,
+      Math.min(POPUP_COMFORTABLE_HEIGHT, vh - 2 * margin)
+    );
     if (popupEl.offsetHeight > maxPopupHeight) {
       const chromeHeight = popupEl.offsetHeight - resultEl.offsetHeight;
       resultEl.style.maxHeight = Math.max(0, maxPopupHeight - chromeHeight) + "px";
@@ -1245,16 +1268,10 @@
     if (left < margin) left = margin;
     popupEl.style.left = left + "px";
 
-    // Vertical placement: prefer below the anchor; if the full content doesn't
-    // fit below, place it above; and always keep the TOP on-screen.
-    const spaceBelow = vh - anchorRect.bottom - margin;
-    let top;
-    if (popupHeight + gap <= spaceBelow) {
-      top = anchorRect.bottom + gap;
-    } else {
-      top = anchorRect.top - gap - popupHeight; // place above the icon
-      if (top < margin) top = margin;           // never let the top go off-screen
-    }
+    // Below: grows downwards from the anchor. Above: grows upwards from it.
+    // Always kept inside the viewport, top edge first.
+    let top = popupSide === "below" ? anchorRect.bottom + gap : anchorRect.top - gap - popupHeight;
+    top = Math.max(margin, Math.min(top, vh - margin - popupHeight));
     popupEl.style.top = top + "px";
   }
 
@@ -1495,6 +1512,7 @@
     if (isInsideExtension(e)) {
       return;
     }
+    dropVanishedPopup();
     // Don't dismiss popup while translating or while popup is showing a result.
     if (isTranslating || popupEl) return;
     // Debounce to avoid flicker while the user is still selecting.
