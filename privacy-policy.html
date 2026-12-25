@@ -19,7 +19,7 @@
 <body>
 
 <h1>Privacy Policy for UniLingo</h1>
-<p class="updated">Last updated: April 7, 2026</p>
+<p class="updated">Last updated: December 25, 2026</p>
 
 <p>UniLingo ("the Extension") is committed to protecting your privacy. This policy describes what data the Extension collects, how it is used, stored, and shared.</p>
 
@@ -43,8 +43,8 @@
     </tr>
     <tr>
       <td><strong>Selected Text</strong></td>
-      <td>Text you highlight on a webpage when triggering a translation, improvement, reply, or summary action</td>
-      <td>Process your request via the selected AI provider</td>
+      <td>Text you highlight on a webpage when you click the translate, improve, reply, summary, or social hook button</td>
+      <td>Process your request via Google Translate (translate) or your selected AI provider (all other actions)</td>
     </tr>
   </tbody>
 </table>
@@ -54,7 +54,7 @@
 <h2>2. How We Use Your Data</h2>
 <ul>
   <li><strong>User Preferences &amp; API Keys</strong> — Stored locally in your browser using the Chrome Storage API (<code>chrome.storage.local</code>). These are used solely to persist your configuration across browser sessions.</li>
-  <li><strong>Selected Text</strong> — Sent directly from your browser to your chosen AI provider's API for processing. The text is used only to generate the requested output (translation, improvement, reply, or summary).</li>
+  <li><strong>Selected Text</strong> — Sent directly from your browser only when you click an action: to Google Translate for translations, and to your chosen AI provider's API for improvements, replies, summaries, and social hooks. The text is used only to generate the requested output.</li>
 </ul>
 
 <h2>3. Data Storage</h2>
@@ -65,7 +65,7 @@
 </ul>
 
 <h2>4. Data Sharing &amp; Third Parties</h2>
-<p>The Extension shares data <strong>only</strong> with the AI provider you configure. No data is sent to any other party.</p>
+<p>The Extension shares data <strong>only</strong> with Google Translate, when you use the translate action, and with the AI provider you configure, when you use any other action. No data is sent to any other party.</p>
 
 <table>
   <thead>
@@ -75,37 +75,49 @@
     <tr>
       <td><strong>Google (Gemini API)</strong></td>
       <td>Highlighted text and your custom prompt</td>
-      <td>AI-powered translation, improvement, reply, and summary generation</td>
+      <td>AI-powered improvement, reply, summary, and social hook generation</td>
       <td><a href="https://policies.google.com/privacy" target="_blank" rel="noopener">https://policies.google.com/privacy</a></td>
     </tr>
     <tr>
       <td><strong>OpenAI (API)</strong></td>
       <td>Highlighted text and your custom prompt</td>
-      <td>AI-powered translation, improvement, reply, and summary generation</td>
+      <td>AI-powered improvement, reply, summary, and social hook generation</td>
       <td><a href="https://openai.com/privacy" target="_blank" rel="noopener">https://openai.com/privacy</a></td>
     </tr>
     <tr>
       <td><strong>Anthropic (API)</strong></td>
       <td>Highlighted text and your custom prompt</td>
-      <td>AI-powered translation, improvement, reply, and summary generation</td>
+      <td>AI-powered improvement, reply, summary, and social hook generation</td>
       <td><a href="https://www.anthropic.com/privacy" target="_blank" rel="noopener">https://www.anthropic.com/privacy</a></td>
     </tr>
     <tr>
-      <td><strong>Custom Endpoint</strong></td>
+      <td><strong>OpenRouter (API)</strong></td>
       <td>Highlighted text and your custom prompt</td>
-      <td>AI-powered translation, improvement, reply, and summary generation via user-configured endpoint</td>
+      <td>AI-powered improvement, reply, summary, and social hook generation</td>
+      <td>See the privacy policy on the OpenRouter website</td>
+    </tr>
+    <tr>
+      <td><strong>Ollama (local)</strong></td>
+      <td>Highlighted text and your custom prompt</td>
+      <td>AI-powered improvement, reply, summary, and social hook generation by the Ollama app on your own computer</td>
+      <td>Not applicable: the Extension sends the text only to the Ollama app on your computer</td>
+    </tr>
+    <tr>
+      <td><strong>AI Coding Plan or Custom Endpoint</strong></td>
+      <td>Highlighted text and your custom prompt</td>
+      <td>AI-powered improvement, reply, summary, and social hook generation via the endpoint you enter</td>
       <td>Determined by the user's chosen endpoint provider</td>
     </tr>
     <tr>
       <td><strong>Google Translate</strong></td>
       <td>Highlighted text</td>
-      <td>Free translation (fallback / default provider)</td>
+      <td>Translation (always used for the translate action, whichever AI provider you choose)</td>
       <td><a href="https://policies.google.com/privacy" target="_blank" rel="noopener">https://policies.google.com/privacy</a></td>
     </tr>
   </tbody>
 </table>
 
-<p><strong>Important:</strong> When you configure a custom API endpoint, the highlighted text will be sent to that endpoint. You are responsible for reviewing the privacy practices of your chosen endpoint provider.</p>
+<p><strong>Important:</strong> When you configure an AI Coding Plan or custom API endpoint, the highlighted text will be sent to that endpoint. You are responsible for reviewing the privacy practices of your chosen endpoint provider.</p>
 
 <h2>5. Data Retention</h2>
 <ul>
@@ -117,7 +129,7 @@
 <ul>
   <li>You may view, modify, or delete your stored preferences and API keys at any time via the Extension's Options page.</li>
   <li>Uninstalling the Extension removes all locally stored data.</li>
-  <li>You may choose which AI provider to use, thereby controlling which third party receives your text data.</li>
+  <li>You may choose which AI provider to use, thereby controlling which third party receives your text for every action except translate, which uses Google Translate.</li>
 </ul>
 
 <h2>7. Children's Privacy</h2>
@@ -125,8 +137,8 @@
 
 <h2>8. Security</h2>
 <ul>
-  <li>API keys are stored locally using Chrome's secure storage mechanism and are never transmitted except to authenticate with your chosen AI provider over HTTPS.</li>
-  <li>All API communications use encrypted HTTPS connections.</li>
+  <li>API keys are stored locally in Chrome's extension storage, which web pages cannot read, and are never transmitted except to authenticate with your chosen AI provider. Chrome does not encrypt this storage, so anyone with access to your computer account may be able to read it.</li>
+  <li>All communications with online services use encrypted HTTPS connections. Requests to Ollama stay on your computer.</li>
   <li>No data is transmitted to any server operated by the Extension developer.</li>
 </ul>
 
