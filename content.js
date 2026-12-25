@@ -21,20 +21,6 @@
     return;
   }
 
-  // Returns a safe extension URL, or "#" when the runtime context is invalid
-  // (chrome.runtime.getURL() then yields "chrome-extension://invalid/" which
-  // pollutes the console with failed GETs). Never call getURL directly.
-  function htExtUrl(path) {
-    try {
-      if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id) return "#";
-      var u = chrome.runtime.getURL(path);
-      if (!u || u.indexOf("invalid") !== -1) return "#";
-      return u;
-    } catch (e) {
-      return "#";
-    }
-  }
-
   // ---------------------------------------------------------------------------
   // Security / anti-bot guard
   //
@@ -93,9 +79,16 @@
   const DISMISS_TIMEOUT_MS = 30000;
   const MAX_SOURCE_LENGTH = 500; // characters to show in the source preview
   const POLL_INTERVAL_MS = 500;
+  const REPLACE_TIMEOUT_MS = 3000;
   // Minimum trimmed selection length that may surface the toolbar. Shorter
   // highlights (a stray 1–2 char drag) are ignored.
   const MIN_SELECTION_LENGTH = 3;
+  // Width shared by the loading and result popup, so the result has room to
+  // read near the right edge without the popup having to move.
+  const POPUP_MIN_WIDTH = 320;
+  // Room below the anchor that is enough to open there; with less, the popup
+  // opens on whichever side has more space.
+  const POPUP_COMFORTABLE_HEIGHT = 240;
 
   // ---------------------------------------------------------------------------
   // State
@@ -112,14 +105,15 @@
   let toolbarVisible = false;
   let lastUiRoot = null; // last root the toolbar was ensured into (modal host tracking)
   let popupEl = null;
+  let popupSide = null; // "below" | "above", fixed for as long as the popup is open
   let dismissTimer = null;
   let debounceTimer = null;
   let isTranslating = false;
+  let activeRequestId = 0; // a reply whose id no longer matches is discarded
   let injectedSel = null; // selection data relayed from main-world script
   let lastInjectedSelTime = 0; // Date.now() of last __ht_sel with text (freshness check)
   let clearInjectedSelTimer = null; // debounced __ht_sel_clear (survives composer re-render)
   let lastRelayPingAt = 0; // Date.now() of last main-world bridgePost("ping")
-  let lastRelayPing = null; // last ping payload (raw main-world selection state)
   let lastBridgeDeadWarnAt = 0;
   let relayInitAt = Date.now(); // grace window before the bridge-dead alarm may fire
 
@@ -179,6 +173,12 @@
     return hasLiveSelectionSource() || hasFreshInjectedSel(800);
   }
   let lastMousePos = null; // Tracks mouse position for toolbar placement
+  // The toolbar is placed ONCE per selection. The main-world relay repeats the
+  // same selection for ~1.5s, so without this every repeat would re-anchor the
+  // toolbar to wherever the cursor has moved since.
+  let primaryPointerDown = false; // a drag-selection may still be in progress
+  let selectionGestureId = 0; // bumped on each primary press outside our UI
+  let placedGestureId = -1; // gesture the visible toolbar was placed for
   // Authoritative on-screen rect of the toolbar, captured BEFORE hideToolbar()
   // sets display:none (which zeroes getBoundingClientRect on the anchor icon).
   // positionPopup() prefers this so the popup anchors to the cursor, not (8,8).
@@ -519,10 +519,15 @@
     if (!savedText && !savedRange) return Promise.resolve(false);
 
     return new Promise(function (resolve) {
-      console.log("[HT] Replace: delegating to main-world script. savedText:", savedText ? savedText.substring(0, 30) : "(none)");
+      // No answer means the main-world script is not running on this page.
+      const noAnswerTimer = setTimeout(function () {
+        document.removeEventListener("__ht_replace_result", onResult);
+        resolve(false);
+      }, REPLACE_TIMEOUT_MS);
 
       // Listen for result from main-world script
       function onResult(e) {
+        clearTimeout(noAnswerTimer);
         document.removeEventListener("__ht_replace_result", onResult);
         var success = e.detail && e.detail.success;
         var editableId = e.detail && e.detail.editableId;
@@ -782,8 +787,16 @@
 
       replaceBtn.textContent = "...";
       replaceSelectedText(resultEl.textContent).then(function (success) {
-        // Dismiss the popup after replacing, like the Copy button does.
-        closePopup();
+        if (success) {
+          // Dismiss the popup after replacing, like the Copy button does.
+          closePopup();
+          return;
+        }
+        // Keep the result on screen so it can still be copied. Retrying stays
+        // disabled: the page may have been partly edited, and a second attempt
+        // could insert the text twice.
+        replaceBtn.textContent = "Couldn't replace \u2014 use Copy";
+        replaceBtn.disabled = true;
       });
     });
 
@@ -817,12 +830,33 @@
       demoteFromTopLayer(popupEl);
       popupEl.remove();
       popupEl = null;
+      popupSide = null;
     }
+  }
+
+  // The popup may live inside a page dialog. If the page removed or hid that
+  // dialog, the popup went with it; forget it so new highlights work again.
+  function dropVanishedPopup() {
+    if (popupEl && popupEl.getClientRects().length === 0) closePopup();
   }
 
   // ---------------------------------------------------------------------------
   // Listen for selection events from the main-world script (content-main.js).
   // ---------------------------------------------------------------------------
+
+  // debounceTimer is non-null exactly while a selection check is pending.
+  function cancelSelectionCheck() {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+
+  function debounceSelectionCheck(check) {
+    cancelSelectionCheck();
+    debounceTimer = setTimeout(function () {
+      debounceTimer = null;
+      check();
+    }, DEBOUNCE_MS);
+  }
 
   function handleRelaySelection(detail) {
     // Relay-path probe: once a __ht_sel ever reaches us, the MAIN-world script
@@ -837,15 +871,14 @@
         clearInjectedSelTimer = null;
       }
     }
-    console.log("[HT] Received __ht_sel event, text:", injectedSel ? injectedSel.text.substring(0, 30) : "(null)");
-    // Always (re)schedule the icon using the injected text — even if the popup
-    // is already open, a fresh selection must still update savedText. showIcon()
-    // itself decides whether to (re)anchor.
-    if (injectedSel && injectedSel.text) {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(function () {
-if (hasFreshInjectedSel()) showIcon();
-      }, DEBOUNCE_MS);
+    // Always (re)schedule the icon using the injected text; showIcon() itself
+    // decides whether the toolbar may appear or needs (re)anchoring.
+    // A pending check is left to run: the relay repeats about as often as the
+    // debounce lasts, so restarting it each time kept postponing the toolbar.
+    if (injectedSel && injectedSel.text && !debounceTimer) {
+      debounceSelectionCheck(function () {
+        if (hasFreshInjectedSel()) showIcon();
+      });
     }
   }
   document.addEventListener("__ht_sel", function (e) { handleRelaySelection(e.detail); });
@@ -889,7 +922,6 @@ if (hasFreshInjectedSel()) showIcon();
     else if (e.data.type === "clear") handleRelayClear();
     else if (e.data.type === "ping" || e.data.type === "boot") {
       lastRelayPingAt = Date.now();
-      lastRelayPing = e.data;
     }
   });
 
@@ -999,6 +1031,10 @@ if (hasFreshInjectedSel()) showIcon();
   // ---------------------------------------------------------------------------
 
   function showIcon() {
+    // Never surface the toolbar over an open/loading popup (it would also move
+    // the popup's anchor), nor before the user has finished dragging.
+    dropVanishedPopup();
+    if (popupEl || isTranslating || primaryPointerDown) return;
     // SHOW GATE: the toolbar may appear only when a REAL user selection exists.
     // Valid evidence: (1) isolated-world live non-collapsed selection with text,
     // (2) <input>/<textarea> selection offsets, or (3) a fresh (<800ms)
@@ -1016,7 +1052,6 @@ if (hasFreshInjectedSel()) showIcon();
     // inside LinkedIn's contenteditable. It is only trusted here because the
     // hard gate above proved a live corroborating selection exists.
     var text = (hasFreshInjectedSel() && injectedSel && injectedSel.text) || getSelectedText();
-    console.log("[HT] showIcon in", window.location.hostname, "text:", text ? text.substring(0, 40) : "(empty)");
     if (!text) {
       if (hasFreshInjectedSel()) return; // injected sel is truth; don't dismiss
       dismiss();
@@ -1028,6 +1063,10 @@ if (hasFreshInjectedSel()) showIcon();
       if (!popupEl && !isTranslating && !isRecentToolbarPress()) dismiss();
       return;
     }
+
+    // Already placed for this very selection: leave it exactly where it is.
+    if (toolbarVisible && text === savedText && placedGestureId === selectionGestureId) return;
+    placedGestureId = selectionGestureId;
 
     savedText = text; // Save for click handler — selection may be cleared by the click itself
 
@@ -1071,8 +1110,6 @@ if (hasFreshInjectedSel()) showIcon();
         }
       }
     }
-
-    console.log("[HT] showIcon: savedRange:", !!savedRange, "savedEditableEl:", !!savedEditableEl, "savedText:", savedText.substring(0, 30));
 
     refreshTranslateIconLabel(text);
     const { top, left } = getSelectionPosition();
@@ -1143,7 +1180,14 @@ if (hasFreshInjectedSel()) showIcon();
   function resizePopupToFit() {
     if (!popupEl) return;
     const vw = window.innerWidth;
-    const maxWidth = vw - 16; // leave 8px margin each side
+    const margin = 8;
+    // Once placed, grow only rightwards from the current left edge, so the
+    // result does not pull the loading popup sideways.
+    const placedLeft = parseFloat(popupEl.style.left);
+    const maxWidth = Math.max(
+      Math.min(POPUP_MIN_WIDTH, vw - 2 * margin),
+      vw - margin - (placedLeft >= margin ? placedLeft : margin)
+    );
 
     // Temporarily remove width constraints to measure natural content width.
     popupEl.style.width = "auto";
@@ -1151,10 +1195,9 @@ if (hasFreshInjectedSel()) showIcon();
 
     // Measure the content's ideal width (scrollWidth includes overflow).
     const contentWidth = popupEl.scrollWidth;
-    const targetWidth = Math.min(Math.max(contentWidth, 200), maxWidth);
+    const targetWidth = Math.min(Math.max(contentWidth, POPUP_MIN_WIDTH), maxWidth);
 
     popupEl.style.width = targetWidth + "px";
-    popupEl.style.minWidth = "200px";
   }
 
   function positionPopup() {
@@ -1192,14 +1235,31 @@ if (hasFreshInjectedSel()) showIcon();
     // reused across show/hide cycles, not recreated.
     popupEl.style.transform = "";
 
-    // NO height cap and NO scrolling — the popup grows to show its FULL
-    // content. Without a max-height there is nothing to scroll, so the whole
-    // returned text is always visible.
-    popupEl.style.maxHeight = "none";
-
     // Size width to content first, then measure the full natural height.
+    const resultEl = popupEl.querySelector(".ht-result");
+    resultEl.style.maxHeight = "none";
     resizePopupToFit();
     const popupWidth = popupEl.offsetWidth;
+
+    // Pick above/below once, while loading, and keep it: choosing again when
+    // the taller result arrives would make the popup jump across the anchor.
+    const spaceBelow = vh - anchorRect.bottom - gap - margin;
+    const spaceAbove = anchorRect.top - gap - margin;
+    if (!popupSide) {
+      popupSide = spaceBelow >= POPUP_COMFORTABLE_HEIGHT || spaceBelow >= spaceAbove ? "below" : "above";
+    }
+
+    // The popup grows to show its full content while that fits on its side.
+    // Beyond that only the result area scrolls, so nothing is unreachable and
+    // the Copy/Replace/Close buttons stay in view.
+    const maxPopupHeight = Math.max(
+      popupSide === "below" ? spaceBelow : spaceAbove,
+      Math.min(POPUP_COMFORTABLE_HEIGHT, vh - 2 * margin)
+    );
+    if (popupEl.offsetHeight > maxPopupHeight) {
+      const chromeHeight = popupEl.offsetHeight - resultEl.offsetHeight;
+      resultEl.style.maxHeight = Math.max(0, maxPopupHeight - chromeHeight) + "px";
+    }
     const popupHeight = popupEl.offsetHeight;
 
     // Keep popup within viewport horizontally (both edges).
@@ -1208,24 +1268,11 @@ if (hasFreshInjectedSel()) showIcon();
     if (left < margin) left = margin;
     popupEl.style.left = left + "px";
 
-    // Vertical placement: prefer below the anchor; if the full content doesn't
-    // fit below, place it above; and always keep the TOP on-screen so the
-    // whole popup (buttons + full content) is shown without scrolling.
-    const spaceBelow = vh - anchorRect.bottom - margin;
-    let top;
-    if (popupHeight + gap <= spaceBelow) {
-      top = anchorRect.bottom + gap;
-    } else {
-      top = anchorRect.top - gap - popupHeight; // place above the icon
-      if (top < margin) top = margin;           // never let the top go off-screen
-    }
+    // Below: grows downwards from the anchor. Above: grows upwards from it.
+    // Always kept inside the viewport, top edge first.
+    let top = popupSide === "below" ? anchorRect.bottom + gap : anchorRect.top - gap - popupHeight;
+    top = Math.max(margin, Math.min(top, vh - margin - popupHeight));
     popupEl.style.top = top + "px";
-
-    // Diagnostic marker: if this line does NOT appear in the console when the
-    // popup shows, the browser is running a cached OLD content.js (reload the
-    // extension in chrome://extensions to pick up this file).
-    console.log("[HT] positionPopup v5-full — vh:", vh, "popupHeight:", popupHeight,
-      "maxHeight:", popupEl.style.maxHeight, "top:", Math.round(top), "(no scroll, full content)");
   }
 
   function showPopup(translatedText, sourceText, actionType) {
@@ -1237,6 +1284,8 @@ if (hasFreshInjectedSel()) showIcon();
 
     loadingEl.style.display = "none";
     sourceEl.style.display = sourceText ? "block" : "none";
+    replaceBtn.textContent = "Replace";
+    replaceBtn.disabled = false;
     replaceBtn.style.display = (actionType === "translate" || actionType === "improve" || actionType === "social") ? "" : "none";
 
     if (sourceText && sourceText.length > MAX_SOURCE_LENGTH) {
@@ -1253,6 +1302,23 @@ if (hasFreshInjectedSel()) showIcon();
     positionPopup();
     // Don't auto-dismiss the popup — let user close it manually.
     clearDismissTimer();
+  }
+
+  // The options page is not web-accessible, so a plain link to it is blocked
+  // when clicked from a web page; the service worker opens it instead.
+  function showSetupPrompt() {
+    showPopup("");
+    const resultEl = popupEl.querySelector(".ht-result");
+    const settingsBtn = document.createElement("button");
+    settingsBtn.className = "ht-settings-btn";
+    settingsBtn.textContent = "Open settings";
+    settingsBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      sendMessageSafe("open_options");
+      closePopup();
+    });
+    resultEl.append("No AI provider configured. ", settingsBtn, " to set up your AI provider.");
+    positionPopup();
   }
 
   function showLoading() {
@@ -1297,7 +1363,9 @@ if (hasFreshInjectedSel()) showIcon();
   }
 
   function closePopup() {
-    // Explicit close — remove everything including the popup.
+    // Explicit close — remove everything including the popup, and orphan any
+    // in-flight request so its reply cannot reopen what the user just closed.
+    activeRequestId++;
     removePopup();
     removeIcon();
     removeHumanizeIcon();
@@ -1333,27 +1401,11 @@ if (hasFreshInjectedSel()) showIcon();
   }
 
   function startSelectionPolling() {
-    var _pollCount = 0;
     setInterval(function () {
       // Only poll if no popup is currently shown, and never dismiss while a
       // translate request is in flight (popup may not exist yet during loading).
       if (popupEl || isTranslating) return;
       var text = getSelectedText();
-      var rawSel = window.getSelection();
-      _pollCount++;
-      if (_pollCount % 6 === 0) {
-        // Log every ~3 seconds (6 x 500ms) regardless of selection state
-        // mainMissing === true forever => content-main.js never reached us.
-        var mainMissing = !window.__ht_main_loadedSeen;
-        console.log("[HT] HEARTBEAT", window.location.hostname,
-          "sel:", text ? text.substring(0, 30) : "(empty)",
-          "collapsed:", rawSel ? rawSel.isCollapsed : "no-sel",
-          "rangeCount:", rawSel ? rawSel.rangeCount : 0,
-          "icon:", !!iconEl,
-          "mainMissing:", mainMissing,
-          "relay:", (Date.now() - lastRelayPingAt < 10000) ? "alive" : "dead",
-          "mSel:", lastRelayPing ? (lastRelayPing.selCollapsed + "/" + lastRelayPing.selRangeCount + "/" + lastRelayPing.selTextLen) : "-");
-      }
       if (Date.now() - lastRelayPingAt > 10000 && Date.now() - lastBridgeDeadWarnAt > 30000 && Date.now() - relayInitAt > 15000 && window.__ht_main_loadedSeen === undefined) {
         lastBridgeDeadWarnAt = Date.now();
         console.warn("[HT-MAIN] BRIDGE DEAD: no main-world pings or sel events. Main sensor not running — check [HT-MAIN] console lines and the manifest world:MAIN entry.");
@@ -1393,8 +1445,17 @@ if (hasFreshInjectedSel()) showIcon();
   // Event handlers
   // ---------------------------------------------------------------------------
 
-  function onIconClick(e) {
-    console.log("[HT] ICON PRESS", "icon", "savedText:", (savedText || "").substring(0, 30));
+  // Per-action settings. `languageHint` sends the detected language along;
+  // `timeoutMs` must exceed the service worker's own abort timeout.
+  const ACTIONS = {
+    translate: { timeoutMs: 30000, languageHint: false, failure: "Translation failed. Please try again." },
+    improve: { timeoutMs: 140000, languageHint: true, failure: "Failed to improve text. Please try again." },
+    reply: { timeoutMs: 140000, languageHint: true, failure: "Failed to craft reply. Please try again." },
+    summarize: { timeoutMs: 140000, languageHint: true, failure: "Failed to summarize. Please try again." },
+    social: { timeoutMs: 140000, languageHint: true, failure: "Failed to rewrite hook. Please try again." },
+  };
+
+  function runAction(e, action) {
     e.preventDefault();
     e.stopPropagation();
     clearDismissTimer();
@@ -1402,277 +1463,62 @@ if (hasFreshInjectedSel()) showIcon();
     const text = savedText || getSelectedText(); // Use saved text first (selection may be cleared on click)
     if (!text || isTranslating) return;
 
+    const config = ACTIONS[action];
+    const requestId = ++activeRequestId;
     isTranslating = true;
     try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 30000);
 
-    sendMessageSafe("translate", text).then((response) => {
+    // Settle at most once, and never after the user closed the popup:
+    // closePopup() bumps activeRequestId, which orphans this request.
+    function settle(render) {
       clearTimeout(safetyTimer);
+      if (requestId !== activeRequestId) return;
+      activeRequestId++;
       isTranslating = false;
+      render();
+    }
 
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
+    const safetyTimer = setTimeout(function () {
+      settle(function () { showPopup("Request timed out. Please try again.", text); });
+    }, config.timeoutMs);
 
-      if (response.success) {
-        showPopup(response.translatedText, text, "translate");
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Translation failed. Please try again.";
-        showPopup(fallback, text);
-      }
+    const request = config.languageHint
+      ? getLanguageHintForText(text).then((languageCode) => sendMessageSafe(action, text, { languageCode: languageCode }))
+      : sendMessageSafe(action, text);
+
+    request.then(function (response) {
+      settle(function () {
+        if (response.error === "CONTEXT_INVALID") {
+          showPopup("Extension reloaded. Please refresh the page.", text);
+        } else if (response.success) {
+          showPopup(response.translatedText, text, action);
+        } else if (response.error === "NO_API_KEY") {
+          showSetupPrompt();
+        } else {
+          showPopup(response.translatedText || config.failure, text);
+        }
+      });
     });
   }
 
-  function onHumanizeClick(e) {
-    console.log("[HT] ICON PRESS", "humanize", "savedText:", (savedText || "").substring(0, 30));
-    e.preventDefault();
-    e.stopPropagation();
-    clearDismissTimer();
-
-    const text = savedText || getSelectedText(); // Use saved text first (selection may be cleared on click)
-    if (!text || isTranslating) return;
-
-    isTranslating = true;
-    try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 140000);
-
-    getLanguageHintForText(text).then((languageCode) => sendMessageSafe("improve", text, { languageCode: languageCode })).then((response) => {
-      clearTimeout(safetyTimer);
-      isTranslating = false;
-
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
-
-      if (response.success) {
-        showPopup(response.translatedText, text, "improve");
-      } else if (response && response.error === "NO_API_KEY") {
-        var msg =
-          "No AI provider configured. " +
-          "<a href='" + htExtUrl("options.html") +
-          "' target='_blank' style='color:#1a73e8;'>Open settings</a>" +
-          " to set up your AI provider.";
-        var popup = createPopup();
-        var sourceEl = popup.querySelector(".ht-source");
-        var loadingEl = popup.querySelector(".ht-loading");
-        var resultEl = popup.querySelector(".ht-result");
-        loadingEl.style.display = "none";
-        sourceEl.style.display = "none";
-        resultEl.innerHTML = msg;
-        popup.style.display = "block";
-        positionPopup();
-        clearDismissTimer();
-      } else if (response && response.error === "API_ERROR") {
-        showPopup(response.translatedText || "API error occurred.", text);
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Failed to improve text. Please try again.";
-        showPopup(fallback, text);
-      }
-    });
-  }
-
-  function onReplyClick(e) {
-    console.log("[HT] ICON PRESS", "reply", "savedText:", (savedText || "").substring(0, 30));
-    e.preventDefault();
-    e.stopPropagation();
-    clearDismissTimer();
-
-    const text = savedText || getSelectedText();
-    if (!text || isTranslating) return;
-
-    isTranslating = true;
-    try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 140000);
-
-    getLanguageHintForText(text).then((languageCode) => sendMessageSafe("reply", text, { languageCode: languageCode })).then((response) => {
-      clearTimeout(safetyTimer);
-      isTranslating = false;
-
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
-
-      if (response.success) {
-        showPopup(response.translatedText, text);
-      } else if (response && response.error === "NO_API_KEY") {
-        var msg =
-          "No AI provider configured. " +
-          "<a href='" + htExtUrl("options.html") +
-          "' target='_blank' style='color:#1a73e8;'>Open settings</a>" +
-          " to set up your AI provider.";
-        var popup = createPopup();
-        var sourceEl = popup.querySelector(".ht-source");
-        var loadingEl = popup.querySelector(".ht-loading");
-        var resultEl = popup.querySelector(".ht-result");
-        loadingEl.style.display = "none";
-        sourceEl.style.display = "none";
-        resultEl.innerHTML = msg;
-        popup.style.display = "block";
-        positionPopup();
-        clearDismissTimer();
-      } else if (response && response.error === "API_ERROR") {
-        showPopup(response.translatedText || "API error occurred.", text);
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Failed to craft reply. Please try again.";
-        showPopup(fallback, text);
-      }
-    });
-  }
-
-  function onSummaryClick(e) {
-    console.log("[HT] ICON PRESS", "summary", "savedText:", (savedText || "").substring(0, 30));
-    e.preventDefault();
-    e.stopPropagation();
-    clearDismissTimer();
-
-    const text = savedText || getSelectedText();
-    if (!text || isTranslating) return;
-
-    isTranslating = true;
-    try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 140000);
-
-    getLanguageHintForText(text).then((languageCode) => sendMessageSafe("summarize", text, { languageCode: languageCode })).then((response) => {
-      clearTimeout(safetyTimer);
-      isTranslating = false;
-
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
-
-      if (response.success) {
-        showPopup(response.translatedText, text);
-      } else if (response && response.error === "NO_API_KEY") {
-        var msg =
-          "No AI provider configured. " +
-          "<a href='" + htExtUrl("options.html") +
-          "' target='_blank' style='color:#1a73e8;'>Open settings</a>" +
-          " to set up your AI provider.";
-        var popup = createPopup();
-        var sourceEl = popup.querySelector(".ht-source");
-        var loadingEl = popup.querySelector(".ht-loading");
-        var resultEl = popup.querySelector(".ht-result");
-        loadingEl.style.display = "none";
-        sourceEl.style.display = "none";
-        resultEl.innerHTML = msg;
-        popup.style.display = "block";
-        positionPopup();
-        clearDismissTimer();
-      } else if (response && response.error === "API_ERROR") {
-        showPopup(response.translatedText || "API error occurred.", text);
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Failed to summarize. Please try again.";
-        showPopup(fallback, text);
-      }
-    });
-  }
-
-  function onSocialClick(e) {
-    console.log("[HT] ICON PRESS", "social", "savedText:", (savedText || "").substring(0, 30));
-    e.preventDefault();
-    e.stopPropagation();
-    clearDismissTimer();
-
-    const text = savedText || getSelectedText();
-    if (!text || isTranslating) return;
-
-    isTranslating = true;
-    try { showLoading(); } catch (err) { isTranslating = false; }
-    var safetyTimer = setTimeout(function () {
-      if (isTranslating) {
-        isTranslating = false;
-        showPopup("Request timed out. Please try again.", text);
-      }
-    }, 140000);
-
-    getLanguageHintForText(text).then((languageCode) => sendMessageSafe("social", text, { languageCode: languageCode })).then((response) => {
-      clearTimeout(safetyTimer);
-      isTranslating = false;
-
-      if (response.error === 'CONTEXT_INVALID') {
-        showPopup("Extension reloaded. Please refresh the page.", text);
-        return;
-      }
-
-      if (response.success) {
-        showPopup(response.translatedText, text, "social");
-      } else if (response && response.error === "NO_API_KEY") {
-        var msg =
-          "No AI provider configured. " +
-          "<a href='" + htExtUrl("options.html") +
-          "' target='_blank' style='color:#1a73e8;'>Open settings</a>" +
-          " to set up your AI provider.";
-        var popup = createPopup();
-        var sourceEl = popup.querySelector(".ht-source");
-        var loadingEl = popup.querySelector(".ht-loading");
-        var resultEl = popup.querySelector(".ht-result");
-        loadingEl.style.display = "none";
-        sourceEl.style.display = "none";
-        resultEl.innerHTML = msg;
-        popup.style.display = "block";
-        positionPopup();
-        clearDismissTimer();
-      } else if (response && response.error === "API_ERROR") {
-        showPopup(response.translatedText || "API error occurred.", text);
-      } else {
-        var fallback =
-          response && response.translatedText
-            ? response.translatedText
-            : "Failed to rewrite hook. Please try again.";
-        showPopup(fallback, text);
-      }
-    });
-  }
+  function onIconClick(e) { runAction(e, "translate"); }
+  function onHumanizeClick(e) { runAction(e, "improve"); }
+  function onReplyClick(e) { runAction(e, "reply"); }
+  function onSummaryClick(e) { runAction(e, "summarize"); }
+  function onSocialClick(e) { runAction(e, "social"); }
 
   function onMouseUp(e) {
     // Don't reposition icon when clicking inside the extension's shadow DOM.
     if (isInsideExtension(e)) {
       return;
     }
+    dropVanishedPopup();
     // Don't dismiss popup while translating or while popup is showing a result.
     if (isTranslating || popupEl) return;
     // Debounce to avoid flicker while the user is still selecting.
-    clearTimeout(debounceTimer);
     lastMousePos = { clientX: e.clientX, clientY: e.clientY };
     lastMouseTime = Date.now();
-    console.log("[HT] mouseUp in", window.location.hostname, "target:", e.target && e.target.tagName);
-    debounceTimer = setTimeout(function () {
+    debounceSelectionCheck(function () {
       // The press may have happened DURING the wait — re-check here.
       if (isTranslating) return;
       // A toolbar button press may clear the selection before click fires —
@@ -1681,14 +1527,14 @@ if (hasFreshInjectedSel()) showIcon();
       var text = getSelectedText();
       if (text && hasLiveSelectionSource()) {
         showIcon();
-} else if (hasFreshInjectedSel()) {
+      } else if (hasFreshInjectedSel()) {
         // Isolated-world selection reads empty in some editors; the fresh
         // gesture-armed main-world relay is the evidence — showIcon's gate decides.
         showIcon();
       } else {
         dismiss();
       }
-    }, DEBOUNCE_MS);
+    });
   }
 
   function onDocumentClick(e) {
@@ -1719,6 +1565,19 @@ if (hasFreshInjectedSel()) showIcon();
     // actual mouse position (e.g. when selecting backwards from "when").
     lastMousePos = { clientX: e.clientX, clientY: e.clientY };
     lastMouseTime = Date.now();
+    // Self-heal if the release was never delivered (native drag, page that
+    // swallows pointerup, release outside the window).
+    if (!(e.buttons & 1)) primaryPointerDown = false;
+  }
+
+  function onPrimaryPress(e) {
+    if (e.button !== 0 || isInsideExtension(e)) return;
+    primaryPointerDown = true;
+    selectionGestureId++;
+  }
+
+  function onPrimaryRelease() {
+    primaryPointerDown = false;
   }
 
   function onViewportShift() {
@@ -1733,14 +1592,12 @@ if (hasFreshInjectedSel()) showIcon();
     // Handle both: showing icon on NEW selection and dismissing on deselection.
     // This is critical for rich-text editors (Quill, contenteditable) where
     // mouseup/pointerup events may be suppressed by the host page.
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(function () {
+    debounceSelectionCheck(function () {
       // The press may have happened DURING the 300ms wait — re-check here.
       if (isTranslating) return;
       var text = getSelectedText();
       // Suppress dismissal while a toolbar button press is in flight.
       if (isRecentToolbarPress()) return;
-      console.log("[HT] selChange in", window.location.hostname, "text:", text ? text.substring(0, 40) : "(empty)");
       if (text && hasLiveSelectionSource() && !popupEl) {
         showIcon();
       } else if (!text && (iconEl || humanizeIconEl || replyIconEl || summaryIconEl || socialIconEl)) {
@@ -1748,7 +1605,7 @@ if (hasFreshInjectedSel()) showIcon();
         if (hasFreshInjectedSel()) return;
         dismiss();
       }
-    }, DEBOUNCE_MS);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1759,6 +1616,14 @@ if (hasFreshInjectedSel()) showIcon();
     console.log("[HT] Unsupported document for toolbar UI:", window.location.href);
     return;
   }
+
+  // On window (capture) so a page handler on document cannot hide them from us.
+  window.addEventListener("pointerdown", onPrimaryPress, true);
+  ["pointerup", "pointercancel", "mouseup", "dragend"].forEach(function (type) {
+    window.addEventListener(type, onPrimaryRelease, true);
+  });
+  // Not capture: that would also catch blur from every element on the page.
+  window.addEventListener("blur", onPrimaryRelease);
 
   document.addEventListener("mouseup", onMouseUp, true);
   document.addEventListener("pointerup", onMouseUp, true);  // touch / stylus support
@@ -1792,12 +1657,12 @@ if (hasFreshInjectedSel()) showIcon();
     // fresh injected selection exists: the pending showIcon (e.g. from the
     // comment-box selection) must survive the editor's focus-steal mousedown.
     if (hasFreshInjectedSel()) return;
-    clearTimeout(debounceTimer);
+    cancelSelectionCheck();
   }, true);
   document.addEventListener("pointerdown", function () {
     if (hasFreshInjectedSel()) return;
     // Clear debounce on pointerdown (touch / stylus) start of a new selection.
-    clearTimeout(debounceTimer);
+    cancelSelectionCheck();
   }, true);
 
   console.log("[HT] INIT COMPLETE in", window.location.hostname);

@@ -1,0 +1,11 @@
+{
+  "name": "unilingo-tests",
+  "private": true,
+  "description": "Development-only: regression tests. The extension itself has no build step or dependencies.",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

@@ -73,8 +73,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Update endpoint help text
     if (provider === 'codingplan') {
-      endpointHelp.textContent = 'Coding plan endpoint. Requests will include AI coding tool headers for plan recognition.';
-      customEndpointInput.placeholder = 'e.g. https://open.bigmodel.cn/api/paas/v4';
+      endpointHelp.textContent = 'Full coding plan URL, called exactly as entered. Requests will include AI coding tool headers for plan recognition.';
+      customEndpointInput.placeholder = 'Full URL, ending in /chat/completions or /v1/messages';
     } else {
       endpointHelp.textContent = 'Base URL without /v1/chat/completions. Works with Groq, Together, Ollama, etc.';
       customEndpointInput.placeholder = 'e.g. https://api.groq.com/openai';
@@ -180,15 +180,20 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   }
 
+  var savedProvider = '';
+  var savedModel = '';
+
   // Load saved settings
   chrome.storage.local.get(['provider', 'apiKey', 'model', 'customEndpoint', 'customPrompt', 'replyPrompt', 'summaryPrompt', 'socialPrompt'], function (data) {
     if (data.provider) {
+      savedProvider = data.provider;
       providerSelect.value = data.provider;
     }
     if (data.apiKey) {
       apiKeyInput.value = data.apiKey;
     }
     if (data.model) {
+      savedModel = data.model;
       modelInput.value = data.model;
     }
     if (data.customEndpoint) {
@@ -213,7 +218,7 @@ document.addEventListener('DOMContentLoaded', function () {
   providerSelect.addEventListener('change', function () {
     var provider = providerSelect.value;
     updateUIForProvider(provider);
-    modelInput.value = '';
+    modelInput.value = provider === savedProvider ? savedModel : '';
   });
 
   // Show/hide toggle
@@ -257,15 +262,24 @@ document.addEventListener('DOMContentLoaded', function () {
       return;
     }
 
-    // Strip trailing /v1/chat/completions if user accidentally included it
-    if (endpoint) {
+    // The custom provider appends /v1/chat/completions itself, so strip it if
+    // included. Coding Plan endpoints are called exactly as entered.
+    if (provider === 'custom') {
       endpoint = endpoint.replace(/\/v1\/chat\/completions\/?$/, '');
     }
 
     // Request optional permissions for providers with custom endpoints
     if (provider === 'custom' || provider === 'codingplan') {
+      var origin;
+      try {
+        origin = new URL(endpoint).origin;
+      } catch (e) {
+        statusDiv.textContent = 'Please enter a valid endpoint URL, starting with https://';
+        statusDiv.className = 'status error';
+        return;
+      }
       chrome.permissions.request({
-        origins: [endpoint + '/*']
+        origins: [origin + '/*']
       }, function (granted) {
         if (granted) {
           saveSettings(provider, key, model, endpoint, prompt, replyPrompt, summaryPrompt, socialPrompt);
@@ -281,10 +295,15 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function saveSettings(provider, key, model, endpoint, prompt, replyPrompt, summaryPrompt, socialPrompt) {
     var data = { provider: provider, apiKey: key, customPrompt: prompt, replyPrompt: replyPrompt, summaryPrompt: summaryPrompt, socialPrompt: socialPrompt };
-    if (model) data.model = model;
+    // An empty model means "use this provider's default", so it must overwrite
+    // the previous provider's model. Exception: the Ollama list is empty while
+    // Ollama is not running, which must not wipe the saved Ollama model.
+    if (model || provider !== 'ollama' || savedProvider !== 'ollama') data.model = model;
     if ((provider === 'custom' || provider === 'codingplan') && endpoint) data.customEndpoint = endpoint;
 
     chrome.storage.local.set(data, function () {
+      savedProvider = provider;
+      if ('model' in data) savedModel = data.model;
       statusDiv.textContent = 'Saved!';
       statusDiv.className = 'status success';
       setTimeout(function () {

@@ -158,20 +158,8 @@
   document.addEventListener("mouseup", function () { setTimeout(tryEmitNow, 60); }, true);
   document.addEventListener("touchend", function () { setTimeout(tryEmitNow, 60); }, true);
 
-  // Link-liveness ping: lets the isolated-world heartbeat distinguish
-  // (a) main script dead (no pings), (b) sensor blind (pings show collapsed/0
-  // ranges), (c) validator rejecting (pings show real text but no sel events),
-  // (d) event delivery broken (pings + sel events missing while pings alive).
-  setInterval(function () {
-    var sel = null;
-    try { sel = window.getSelection(); } catch (e) { /* ignore */ }
-    bridgePost("ping", {
-      armedAgeMs: userSelectArmedAt ? (Date.now() - userSelectArmedAt) : -1,
-      selCollapsed: sel ? !!sel.isCollapsed : null,
-      selRangeCount: sel ? sel.rangeCount : null,
-      selTextLen: sel ? (sel.toString() || "").trim().length : null
-    });
-  }, 3000);
+  // Link-liveness ping: lets the isolated world warn when this script is dead.
+  setInterval(function () { bridgePost("ping", {}); }, 3000);
 
   // Saved selection info for text replacement
   var savedSelRange = null;
@@ -455,9 +443,15 @@
    * (e.g. when the user clicks back into the field). Checking the actual
    * textContent is the only reliable success signal here.
    */
-  function verifyReplacement(target, newText) {
+  function verifyReplacement(target, newText, textBefore) {
     try {
-      return target.textContent.indexOf(newText) !== -1;
+      // Without this, a spacing-only edit ("alot" -> "a lot") would look done
+      // before anything was changed, because whitespace is ignored below.
+      if (target.textContent === textBefore) return false;
+      // Ignore whitespace: editors turn "\n" into <br>/<p>, which textContent
+      // does not show, so an exact match would report multi-line inserts as failed.
+      var strip = function (s) { return s.replace(/\s+/g, ""); };
+      return strip(target.textContent).indexOf(strip(newText)) !== -1;
     } catch (e) {
       return false;
     }
@@ -508,6 +502,12 @@
     // a false-negative verify would run the NEXT strategy too and double-insert.
     var originalText = "";
     try { originalText = range.toString(); } catch (e) { /* ignore */ }
+    var textBefore = target.textContent;
+    // The result is what is already there: nothing to change, so it is done.
+    if (originalText && originalText === newText) {
+      replaced = true;
+      strategy = "unchanged";
+    }
 
     // Strategy 1: Synthetic paste event FIRST. Framework-managed rich
     // editors (X.com and similar React/contenteditable editors) read
@@ -517,18 +517,20 @@
     // (non-framework) contenteditables this is a silent no-op (untrusted
     // paste events aren't processed natively), and verification below
     // correctly falls through to the next strategy in that case.
-    try {
-      var dt = new DataTransfer();
-      dt.setData("text/plain", newText);
-      var pasteEvent = new ClipboardEvent("paste", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: dt
-      });
-      target.dispatchEvent(pasteEvent);
-    } catch (e) { /* ClipboardEvent not available */ }
+    if (!replaced) {
+      try {
+        var dt = new DataTransfer();
+        dt.setData("text/plain", newText);
+        var pasteEvent = new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt
+        });
+        target.dispatchEvent(pasteEvent);
+      } catch (e) { /* ClipboardEvent not available */ }
+    }
 
-    if (verifyReplacement(target, newText)) {
+    if (!replaced && verifyReplacement(target, newText, textBefore)) {
       replaced = true;
       strategy = "paste";
     }
@@ -557,7 +559,7 @@
         document.execCommand("insertText", false, newText);
       } catch (e) { /* not available */ }
 
-      if (verifyReplacement(target, newText)) {
+      if (verifyReplacement(target, newText, textBefore)) {
         replaced = true;
         strategy = "execCommand";
         // Restore the caret to just after the inserted text so the editor
@@ -609,7 +611,7 @@
       } catch (e) { /* ignore */ }
       target.dispatchEvent(new Event("change", { bubbles: true }));
 
-      if (verifyReplacement(target, newText)) {
+      if (verifyReplacement(target, newText, textBefore)) {
         replaced = true;
         strategy = "rawDOM";
       }
@@ -653,8 +655,7 @@
       return;
     }
 
-    console.log("[HT-MAIN] replace request, text:", newText.substring(0, 40));
-    console.log("[HT-MAIN] savedSelRange live:", isRangeLive(savedSelRange), "savedSelText:", savedSelText ? savedSelText.substring(0, 30) : "(none)",
+    console.log("[HT-MAIN] replace request; savedSelRange live:", isRangeLive(savedSelRange),
       "savedFormField:", savedFormField ? savedFormField.el.tagName + "[" + savedFormField.start + "," + savedFormField.end + "]" : "(none)");
 
     try {

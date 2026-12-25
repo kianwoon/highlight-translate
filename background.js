@@ -74,6 +74,11 @@ async function ollamaFetch(body) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.action === "open_options") {
+    chrome.runtime.openOptionsPage();
+    return;
+  }
+
   if (message.action === "translate" && message.text) {
     handleTranslation(message.text)
       .then((translatedText) => {
@@ -344,8 +349,17 @@ async function fetchTranslation(text, targetLanguage) {
 // latency, since one fetch replaces the old two-pass round trip.
 const CJK_IDEOGRAPH_REGEX = /[㐀-䶿一-鿿豈-﫿]/;
 
+// Japanese and Korean also use ideographs, but alongside their own script. The
+// threshold lets Chinese text quote a stray foreign word and stay Chinese.
+const JAPANESE_KOREAN_REGEX = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const MIN_JAPANESE_KOREAN_SHARE = 0.1;
+
 function isChineseText(text) {
-  return CJK_IDEOGRAPH_REGEX.test(text);
+  const chars = Array.from(text);
+  const ideographs = chars.filter((c) => CJK_IDEOGRAPH_REGEX.test(c)).length;
+  if (!ideographs) return false;
+  const others = chars.filter((c) => JAPANESE_KOREAN_REGEX.test(c)).length;
+  return others / (ideographs + others) < MIN_JAPANESE_KOREAN_SHARE;
 }
 
 async function handleTranslation(text) {

@@ -161,6 +161,26 @@
   background-color: #f1f3f4;
 }
 
+.ht-replace-btn:disabled,
+.ht-replace-btn:disabled:hover {
+  color: #c5221f;
+  border-color: #d0d0d0;
+  background: none;
+  cursor: default;
+}
+
+/* ---- Inline "Open settings" link-style button ---- */
+
+.ht-settings-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: #1a73e8;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* ---- Source text ---- */
 
 .ht-source {
@@ -198,4 +218,7 @@
   line-height: 1.5;
   color: #202124;
   word-break: break-word;
+  white-space: pre-wrap; /* keep line breaks (summary bullets, paragraphs) */
+  overflow-y: auto; /* scrolls only once content.js sets a max-height */
+  overscroll-behavior: contain;
 }

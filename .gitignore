@@ -6,3 +6,6 @@ dist/*.zip
 # Generated / local tooling state — never part of the extension build
 graphify-out/
 .opencode/
+
+# Test dependencies
+node_modules/
