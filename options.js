@@ -180,9 +180,12 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   }
 
+  var savedProvider = '';
+
   // Load saved settings
   chrome.storage.local.get(['provider', 'apiKey', 'model', 'customEndpoint', 'customPrompt', 'replyPrompt', 'summaryPrompt', 'socialPrompt'], function (data) {
     if (data.provider) {
+      savedProvider = data.provider;
       providerSelect.value = data.provider;
     }
     if (data.apiKey) {
@@ -281,10 +284,14 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function saveSettings(provider, key, model, endpoint, prompt, replyPrompt, summaryPrompt, socialPrompt) {
     var data = { provider: provider, apiKey: key, customPrompt: prompt, replyPrompt: replyPrompt, summaryPrompt: summaryPrompt, socialPrompt: socialPrompt };
-    if (model) data.model = model;
+    // An empty model means "use this provider's default", so it must overwrite
+    // the previous provider's model. Exception: the Ollama list is empty while
+    // Ollama is not running, which must not wipe the saved Ollama model.
+    if (model || provider !== 'ollama' || savedProvider !== 'ollama') data.model = model;
     if ((provider === 'custom' || provider === 'codingplan') && endpoint) data.customEndpoint = endpoint;
 
     chrome.storage.local.set(data, function () {
+      savedProvider = provider;
       statusDiv.textContent = 'Saved!';
       statusDiv.className = 'status success';
       setTimeout(function () {
