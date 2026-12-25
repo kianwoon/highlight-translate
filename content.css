@@ -161,6 +161,14 @@
   background-color: #f1f3f4;
 }
 
+.ht-replace-btn:disabled,
+.ht-replace-btn:disabled:hover {
+  color: #c5221f;
+  border-color: #d0d0d0;
+  background: none;
+  cursor: default;
+}
+
 /* ---- Inline "Open settings" link-style button ---- */
 
 .ht-settings-btn {

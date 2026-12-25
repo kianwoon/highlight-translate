@@ -457,7 +457,10 @@
    */
   function verifyReplacement(target, newText) {
     try {
-      return target.textContent.indexOf(newText) !== -1;
+      // Ignore whitespace: editors turn "\n" into <br>/<p>, which textContent
+      // does not show, so an exact match would report multi-line inserts as failed.
+      var strip = function (s) { return s.replace(/\s+/g, ""); };
+      return strip(target.textContent).indexOf(strip(newText)) !== -1;
     } catch (e) {
       return false;
     }

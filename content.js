@@ -79,6 +79,7 @@
   const DISMISS_TIMEOUT_MS = 30000;
   const MAX_SOURCE_LENGTH = 500; // characters to show in the source preview
   const POLL_INTERVAL_MS = 500;
+  const REPLACE_TIMEOUT_MS = 3000;
   // Minimum trimmed selection length that may surface the toolbar. Shorter
   // highlights (a stray 1–2 char drag) are ignored.
   const MIN_SELECTION_LENGTH = 3;
@@ -517,8 +518,15 @@
     return new Promise(function (resolve) {
       console.log("[HT] Replace: delegating to main-world script. savedText:", savedText ? savedText.substring(0, 30) : "(none)");
 
+      // No answer means the main-world script is not running on this page.
+      const noAnswerTimer = setTimeout(function () {
+        document.removeEventListener("__ht_replace_result", onResult);
+        resolve(false);
+      }, REPLACE_TIMEOUT_MS);
+
       // Listen for result from main-world script
       function onResult(e) {
+        clearTimeout(noAnswerTimer);
         document.removeEventListener("__ht_replace_result", onResult);
         var success = e.detail && e.detail.success;
         var editableId = e.detail && e.detail.editableId;
@@ -778,8 +786,16 @@
 
       replaceBtn.textContent = "...";
       replaceSelectedText(resultEl.textContent).then(function (success) {
-        // Dismiss the popup after replacing, like the Copy button does.
-        closePopup();
+        if (success) {
+          // Dismiss the popup after replacing, like the Copy button does.
+          closePopup();
+          return;
+        }
+        // Keep the result on screen so it can still be copied. Retrying stays
+        // disabled: the page may have been partly edited, and a second attempt
+        // could insert the text twice.
+        replaceBtn.textContent = "Couldn't replace \u2014 use Copy";
+        replaceBtn.disabled = true;
       });
     });
 
@@ -1244,6 +1260,8 @@
 
     loadingEl.style.display = "none";
     sourceEl.style.display = sourceText ? "block" : "none";
+    replaceBtn.textContent = "Replace";
+    replaceBtn.disabled = false;
     replaceBtn.style.display = (actionType === "translate" || actionType === "improve" || actionType === "social") ? "" : "none";
 
     if (sourceText && sourceText.length > MAX_SOURCE_LENGTH) {
