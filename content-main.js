@@ -443,8 +443,11 @@
    * (e.g. when the user clicks back into the field). Checking the actual
    * textContent is the only reliable success signal here.
    */
-  function verifyReplacement(target, newText) {
+  function verifyReplacement(target, newText, textBefore) {
     try {
+      // Without this, a spacing-only edit ("alot" -> "a lot") would look done
+      // before anything was changed, because whitespace is ignored below.
+      if (target.textContent === textBefore) return false;
       // Ignore whitespace: editors turn "\n" into <br>/<p>, which textContent
       // does not show, so an exact match would report multi-line inserts as failed.
       var strip = function (s) { return s.replace(/\s+/g, ""); };
@@ -499,6 +502,12 @@
     // a false-negative verify would run the NEXT strategy too and double-insert.
     var originalText = "";
     try { originalText = range.toString(); } catch (e) { /* ignore */ }
+    var textBefore = target.textContent;
+    // The result is what is already there: nothing to change, so it is done.
+    if (originalText && originalText === newText) {
+      replaced = true;
+      strategy = "unchanged";
+    }
 
     // Strategy 1: Synthetic paste event FIRST. Framework-managed rich
     // editors (X.com and similar React/contenteditable editors) read
@@ -508,18 +517,20 @@
     // (non-framework) contenteditables this is a silent no-op (untrusted
     // paste events aren't processed natively), and verification below
     // correctly falls through to the next strategy in that case.
-    try {
-      var dt = new DataTransfer();
-      dt.setData("text/plain", newText);
-      var pasteEvent = new ClipboardEvent("paste", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: dt
-      });
-      target.dispatchEvent(pasteEvent);
-    } catch (e) { /* ClipboardEvent not available */ }
+    if (!replaced) {
+      try {
+        var dt = new DataTransfer();
+        dt.setData("text/plain", newText);
+        var pasteEvent = new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt
+        });
+        target.dispatchEvent(pasteEvent);
+      } catch (e) { /* ClipboardEvent not available */ }
+    }
 
-    if (verifyReplacement(target, newText)) {
+    if (!replaced && verifyReplacement(target, newText, textBefore)) {
       replaced = true;
       strategy = "paste";
     }
@@ -548,7 +559,7 @@
         document.execCommand("insertText", false, newText);
       } catch (e) { /* not available */ }
 
-      if (verifyReplacement(target, newText)) {
+      if (verifyReplacement(target, newText, textBefore)) {
         replaced = true;
         strategy = "execCommand";
         // Restore the caret to just after the inserted text so the editor
@@ -600,7 +611,7 @@
       } catch (e) { /* ignore */ }
       target.dispatchEvent(new Event("change", { bubbles: true }));
 
-      if (verifyReplacement(target, newText)) {
+      if (verifyReplacement(target, newText, textBefore)) {
         replaced = true;
         strategy = "rawDOM";
       }
