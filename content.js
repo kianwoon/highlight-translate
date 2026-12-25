@@ -833,6 +833,20 @@
   // Listen for selection events from the main-world script (content-main.js).
   // ---------------------------------------------------------------------------
 
+  // debounceTimer is non-null exactly while a selection check is pending.
+  function cancelSelectionCheck() {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+
+  function debounceSelectionCheck(check) {
+    cancelSelectionCheck();
+    debounceTimer = setTimeout(function () {
+      debounceTimer = null;
+      check();
+    }, DEBOUNCE_MS);
+  }
+
   function handleRelaySelection(detail) {
     // Relay-path probe: once a __ht_sel ever reaches us, the MAIN-world script
     // is alive and the custom-event bridge works. Read by the HEARTBEAT log.
@@ -848,11 +862,12 @@
     }
     // Always (re)schedule the icon using the injected text; showIcon() itself
     // decides whether the toolbar may appear or needs (re)anchoring.
-    if (injectedSel && injectedSel.text) {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(function () {
+    // A pending check is left to run: the relay repeats about as often as the
+    // debounce lasts, so restarting it each time kept postponing the toolbar.
+    if (injectedSel && injectedSel.text && !debounceTimer) {
+      debounceSelectionCheck(function () {
         if (hasFreshInjectedSel()) showIcon();
-      }, DEBOUNCE_MS);
+      });
     }
   }
   document.addEventListener("__ht_sel", function (e) { handleRelaySelection(e.detail); });
@@ -1483,10 +1498,9 @@
     // Don't dismiss popup while translating or while popup is showing a result.
     if (isTranslating || popupEl) return;
     // Debounce to avoid flicker while the user is still selecting.
-    clearTimeout(debounceTimer);
     lastMousePos = { clientX: e.clientX, clientY: e.clientY };
     lastMouseTime = Date.now();
-    debounceTimer = setTimeout(function () {
+    debounceSelectionCheck(function () {
       // The press may have happened DURING the wait — re-check here.
       if (isTranslating) return;
       // A toolbar button press may clear the selection before click fires —
@@ -1495,14 +1509,14 @@
       var text = getSelectedText();
       if (text && hasLiveSelectionSource()) {
         showIcon();
-} else if (hasFreshInjectedSel()) {
+      } else if (hasFreshInjectedSel()) {
         // Isolated-world selection reads empty in some editors; the fresh
         // gesture-armed main-world relay is the evidence — showIcon's gate decides.
         showIcon();
       } else {
         dismiss();
       }
-    }, DEBOUNCE_MS);
+    });
   }
 
   function onDocumentClick(e) {
@@ -1560,8 +1574,7 @@
     // Handle both: showing icon on NEW selection and dismissing on deselection.
     // This is critical for rich-text editors (Quill, contenteditable) where
     // mouseup/pointerup events may be suppressed by the host page.
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(function () {
+    debounceSelectionCheck(function () {
       // The press may have happened DURING the 300ms wait — re-check here.
       if (isTranslating) return;
       var text = getSelectedText();
@@ -1574,7 +1587,7 @@
         if (hasFreshInjectedSel()) return;
         dismiss();
       }
-    }, DEBOUNCE_MS);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1626,12 +1639,12 @@
     // fresh injected selection exists: the pending showIcon (e.g. from the
     // comment-box selection) must survive the editor's focus-steal mousedown.
     if (hasFreshInjectedSel()) return;
-    clearTimeout(debounceTimer);
+    cancelSelectionCheck();
   }, true);
   document.addEventListener("pointerdown", function () {
     if (hasFreshInjectedSel()) return;
     // Clear debounce on pointerdown (touch / stylus) start of a new selection.
-    clearTimeout(debounceTimer);
+    cancelSelectionCheck();
   }, true);
 
   console.log("[HT] INIT COMPLETE in", window.location.hostname);
